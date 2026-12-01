@@ -20,8 +20,9 @@ LABEL_W, LABEL_H = 150 * mm, 50 * mm
 MARGIN = 4 * mm                 # white space at the left and right edges
 QR_SIZE = 42 * mm               # QR code width and height
 GAP = 5 * mm                    # space between QR code and text
-ARROW_W = 24 * mm               # width reserved for the arrow
-ARROW_GAP = 3 * mm              # space between text and arrow
+ARROW_H = 17 * mm               # height of the arrow (placed above the text)
+ARROW_L = 38 * mm               # length of the Left / Right arrow
+ARROW_GAP = 3 * mm              # space between arrow and text
 MAX_CAP_HEIGHT = 28 * mm        # tallest the letters may be
 MAX_STRETCH = 1.6               # how much letters may be made taller than normal
 
@@ -84,15 +85,15 @@ def draw_qr(c, text, x, y, size):
     c.drawPath(path, stroke=0, fill=1)
 
 
-def draw_text(c, text, x, width):
-    """Draw the location as large as possible, centred in the given space."""
+def draw_text(c, text, x, width, y, height):
+    """Draw the location as large as possible, centred in the given box."""
     unit_w = pdfmetrics.stringWidth(text, FONT, 1)
-    max_size = MAX_CAP_HEIGHT / CAP_RATIO
+    max_size = height / CAP_RATIO
     size = min(width / unit_w, max_size)         # font size that fits the width
     stretch = min(MAX_STRETCH, max_size / size)  # use spare height
     cap_h = size * CAP_RATIO * stretch
     c.saveState()
-    c.translate(x + (width - unit_w * size) / 2, (LABEL_H - cap_h) / 2)
+    c.translate(x + (width - unit_w * size) / 2, y + (height - cap_h) / 2)
     c.scale(1, stretch)
     c.setFont(FONT, size)
     c.drawString(0, 0, text)
@@ -100,12 +101,12 @@ def draw_text(c, text, x, width):
 
 
 def draw_arrow(c, direction, cx, cy):
-    """Draw a solid block arrow centred on (cx, cy)."""
+    """Draw a solid block arrow centred on (cx, cy), ARROW_H tall."""
     horizontal = direction in ("Left", "Right")
-    length = ARROW_W if horizontal else 38 * mm
-    head_w = 30 * mm if horizontal else ARROW_W
-    head_l = length * (0.52 if horizontal else 0.46)
-    shaft = head_w * 0.44
+    length = ARROW_L if horizontal else ARROW_H
+    head_w = ARROW_H if horizontal else 26 * mm
+    head_l = length * (0.45 if horizontal else 0.52)
+    shaft = head_w * 0.46
     tip, base, tail = length / 2, length / 2 - head_l, -length / 2
     # Shape pointing right, then rotated to the chosen direction
     points = [(tip, 0), (base, head_w / 2), (base, shaft / 2), (tail, shaft / 2),
@@ -124,13 +125,16 @@ def draw_arrow(c, direction, cx, cy):
 
 def draw_label(c, location, arrow):
     c.setFillColor(colors.black)
-    draw_qr(c, location, MARGIN, (LABEL_H - QR_SIZE) / 2, QR_SIZE)
-    text_x = MARGIN + QR_SIZE + GAP
-    text_end = LABEL_W - MARGIN
-    if arrow != "No arrow":
-        draw_arrow(c, arrow, LABEL_W - MARGIN - ARROW_W / 2, LABEL_H / 2)
-        text_end -= ARROW_W + ARROW_GAP
-    draw_text(c, location, text_x, text_end - text_x)
+    bottom = (LABEL_H - QR_SIZE) / 2
+    draw_qr(c, location, MARGIN, bottom, QR_SIZE)
+    x = MARGIN + QR_SIZE + GAP
+    width = LABEL_W - MARGIN - x
+    if arrow == "No arrow":
+        draw_text(c, location, x, width, (LABEL_H - MAX_CAP_HEIGHT) / 2, MAX_CAP_HEIGHT)
+    else:
+        # Arrow on top, text below; both line up with the QR code edges
+        draw_arrow(c, arrow, x + width / 2, bottom + QR_SIZE - ARROW_H / 2)
+        draw_text(c, location, x, width, bottom, QR_SIZE - ARROW_H - ARROW_GAP)
 
 
 def generate_pdf(locations, arrow="No arrow"):
