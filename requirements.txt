@@ -1,6 +1,8 @@
-streamlit
+streamlit>=1.35
 pandas
 openpyxl
-qrcode[pil]
-Pillow
+xlrd
+qrcode
+pillow
 reportlab
+pypdfium2
