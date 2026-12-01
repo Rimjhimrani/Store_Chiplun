@@ -1,67 +1,37 @@
+"""Location Label Generator - 150 mm x 50 mm sticker: QR code + store location + optional arrow."""
 import os
 import re
-import tempfile
 from io import BytesIO
 
 import pandas as pd
-import streamlit as st
 import qrcode
+import streamlit as st
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER, TA_LEFT
-from reportlab.lib.styles import ParagraphStyle
-from reportlab.lib.units import cm
-from reportlab.platypus import (Image, PageBreak, Paragraph, SimpleDocTemplate,
-                                Table, TableStyle)
+from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfgen import canvas
 
 # ---------------------------------------------------------------------------
-# Label type definitions
-#   fields   : rows shown on the label (in order). "QR Code" is always last.
-#   default_size : (width_cm, height_cm) - editable in the sidebar
+# Sticker layout (change these to adjust the design)
 # ---------------------------------------------------------------------------
-LABEL_TYPES = {
-    "Bin Flow Label": {
-        "fields": ["Part No", "Part Description", "Family", "Store Location"],
-        "default_size": (10.0, 7.5),
-    },
-    "Mid Rise Rack": {
-        "fields": ["Part No", "Part Description", "Family", "Store Location"],
-        "default_size": (10.0, 7.5),
-    },
-    "Secondary Storage": {
-        "fields": ["Store Location"],
-        "default_size": (10.0, 4.5),
-    },
-}
+LABEL_W, LABEL_H = 150 * mm, 50 * mm
+MARGIN = 4 * mm                 # white space at the left and right edges
+QR_SIZE = 42 * mm               # QR code width and height
+GAP = 5 * mm                    # space between QR code and text
+ARROW_W = 24 * mm               # width reserved for the arrow
+ARROW_GAP = 3 * mm              # space between text and arrow
+MAX_CAP_HEIGHT = 28 * mm        # tallest the letters may be
+MAX_STRETCH = 1.6               # how much letters may be made taller than normal
 
-# Accepted Excel header names for each field (compared after removing
-# spaces/underscores/symbols and upper-casing)
-COLUMN_ALIASES = {
-    "Part No": ["PARTNO", "PARTNUMBER", "PARTNUM", "PART", "PART#"],
-    "Part Description": ["PARTDESCRIPTION", "DESCRIPTION", "PARTDESC", "DESC", "PARTNAME", "NAME"],
-    "Family": ["FAMILY"],
-    "Store Location": ["STORELOCATION", "STORELOC", "LOCATION", "LOC"],
-}
+ARROWS = ["No arrow", "Left", "Right", "Up", "Down"]
 
-LABEL_COL_STYLE = ParagraphStyle("lbl", fontName="Helvetica-Bold", fontSize=10, alignment=TA_LEFT, leading=11)
-BORDER = colors.black
+FONT = "BarlowCondensed-Bold"
+FONT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts", FONT + ".ttf")
+pdfmetrics.registerFont(TTFont(FONT, FONT_PATH))
+CAP_RATIO = 0.70                # capital letter height / font size for this font
 
-
-def norm(text):
-    return re.sub(r"[^A-Z0-9#]", "", str(text).upper())
-
-
-def detect_column(columns, field):
-    """Return the original column name that best matches the field, else None."""
-    normed = {col: norm(col) for col in columns}
-    for alias in COLUMN_ALIASES[field]:
-        for col, n in normed.items():
-            if n == alias:
-                return col
-    for alias in COLUMN_ALIASES[field]:          # looser fallback
-        for col, n in normed.items():
-            if alias in n:
-                return col
-    return None
+COLUMN_ALIASES = ["STORELOCATION", "STORELOC", "LOCATION", "LOC"]
 
 
 def clean(val):
@@ -75,183 +45,179 @@ def clean(val):
     return s
 
 
-def make_qr(text, size):
-    qr = qrcode.QRCode(version=None, error_correction=qrcode.constants.ERROR_CORRECT_M,
-                       box_size=10, border=1)
+def detect_column(columns):
+    """Return the column that best matches 'Store Location', else None."""
+    normed = {col: re.sub(r"[^A-Z0-9]", "", str(col).upper()) for col in columns}
+    for alias in COLUMN_ALIASES:
+        for col, n in normed.items():
+            if n == alias:
+                return col
+    for alias in COLUMN_ALIASES[:-1]:            # looser fallback
+        for col, n in normed.items():
+            if alias in n:
+                return col
+    return None
+
+
+def draw_qr(c, text, x, y, size):
+    """Draw the QR code as vector squares so it prints sharp on any printer."""
+    qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, border=0)
     qr.add_data(text)
     qr.make(fit=True)
+    matrix = qr.get_matrix()
+    cell = size / len(matrix)
+    path = c.beginPath()
+    for r, row in enumerate(matrix):
+        col = 0
+        while col < len(row):
+            if row[col]:
+                start = col
+                while col < len(row) and row[col]:
+                    col += 1
+                path.rect(x + start * cell, y + size - (r + 1) * cell, (col - start) * cell, cell)
+            else:
+                col += 1
+    c.drawPath(path, stroke=0, fill=1)
+
+
+def draw_text(c, text, x, width):
+    """Draw the location as large as possible, centred in the given space."""
+    unit_w = pdfmetrics.stringWidth(text, FONT, 1)
+    max_size = MAX_CAP_HEIGHT / CAP_RATIO
+    size = min(width / unit_w, max_size)         # font size that fits the width
+    stretch = min(MAX_STRETCH, max_size / size)  # use spare height
+    cap_h = size * CAP_RATIO * stretch
+    c.saveState()
+    c.translate(x + (width - unit_w * size) / 2, (LABEL_H - cap_h) / 2)
+    c.scale(1, stretch)
+    c.setFont(FONT, size)
+    c.drawString(0, 0, text)
+    c.restoreState()
+
+
+def draw_arrow(c, direction, cx, cy):
+    """Draw a solid block arrow centred on (cx, cy)."""
+    horizontal = direction in ("Left", "Right")
+    length = ARROW_W if horizontal else 38 * mm
+    head_w = 30 * mm if horizontal else ARROW_W
+    head_l = length * (0.52 if horizontal else 0.46)
+    shaft = head_w * 0.44
+    tip, base, tail = length / 2, length / 2 - head_l, -length / 2
+    # Shape pointing right, then rotated to the chosen direction
+    points = [(tip, 0), (base, head_w / 2), (base, shaft / 2), (tail, shaft / 2),
+              (tail, -shaft / 2), (base, -shaft / 2), (base, -head_w / 2)]
+    c.saveState()
+    c.translate(cx, cy)
+    c.rotate({"Right": 0, "Up": 90, "Left": 180, "Down": 270}[direction])
+    path = c.beginPath()
+    path.moveTo(*points[0])
+    for p in points[1:]:
+        path.lineTo(*p)
+    path.close()
+    c.drawPath(path, stroke=0, fill=1)
+    c.restoreState()
+
+
+def draw_label(c, location, arrow):
+    c.setFillColor(colors.black)
+    draw_qr(c, location, MARGIN, (LABEL_H - QR_SIZE) / 2, QR_SIZE)
+    text_x = MARGIN + QR_SIZE + GAP
+    text_end = LABEL_W - MARGIN
+    if arrow != "No arrow":
+        draw_arrow(c, arrow, LABEL_W - MARGIN - ARROW_W / 2, LABEL_H / 2)
+        text_end -= ARROW_W + ARROW_GAP
+    draw_text(c, location, text_x, text_end - text_x)
+
+
+def generate_pdf(locations, arrow="No arrow"):
+    """Return PDF bytes with one 150 x 50 mm page per location."""
     buf = BytesIO()
-    qr.make_image(fill_color="black", back_color="white").save(buf, format="PNG")
-    buf.seek(0)
-    return Image(buf, width=size, height=size)
+    c = canvas.Canvas(buf, pagesize=(LABEL_W, LABEL_H))
+    c.setTitle("Location Labels")
+    for location in locations:
+        draw_label(c, location, arrow)
+        c.showPage()
+    c.save()
+    return buf.getvalue()
 
 
-def fit_style(text, base_size, max_chars_per_line, min_size=6):
-    """Shrink font for long text so it stays inside its cell."""
-    size = base_size
-    if len(text) > max_chars_per_line:
-        size = max(min_size, base_size * max_chars_per_line / len(text) * 1.6)
-        size = min(size, base_size)
-    return ParagraphStyle("v", fontName="Helvetica-Bold" if base_size >= 12 else "Helvetica",
-                          fontSize=size, leading=size + 1.5, alignment=TA_LEFT)
+def preview_image(pdf_bytes):
+    import pypdfium2 as pdfium
+    return pdfium.PdfDocument(pdf_bytes)[0].render(scale=4).to_pil()
 
 
-def build_label_table(label_type, values, width, height):
-    """Build one label as a single bordered table."""
-    cfg = LABEL_TYPES[label_type]
-    fields = cfg["fields"]
-
-    inner_w = width - 0.2 * cm - 12           # frame padding is 6pt each side
-    inner_h = height - 0.2 * cm - 12
-    col_w = [inner_w * 0.30, inner_w * 0.70]
-
-    # Row heights
-    row_heights_map = {
-        "Part No": 0.9 * cm,
-        "Part Description": 1.2 * cm,
-        "Family": 0.65 * cm,
-        "Store Location": 0.9 * cm if label_type == "Secondary Storage" else 0.65 * cm,
-    }
-    rows, heights = [], []
-    for f in fields:
-        txt = values.get(f, "")
-        if f == "Part No":
-            style = ParagraphStyle("pn", fontName="Helvetica-Bold", fontSize=13, leading=15)
-        elif f == "Part Description":
-            style = fit_style(txt, 9.5, 55)
-        elif f == "Store Location" and label_type == "Secondary Storage":
-            style = ParagraphStyle("sl", fontName="Helvetica-Bold", fontSize=13, leading=15)
-        else:
-            style = ParagraphStyle("v", fontName="Helvetica", fontSize=10, leading=12)
-        safe = (txt.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
-        rows.append([Paragraph(f, LABEL_COL_STYLE), Paragraph(safe, style)])
-        heights.append(row_heights_map[f])
-
-    qr_row_h = inner_h - sum(heights)
-    qr_size = min(qr_row_h - 0.3 * cm, col_w[1] - 0.3 * cm)
-    qr_text = values.get("_qr", "")
-    rows.append([Paragraph("QR Code", LABEL_COL_STYLE), make_qr(qr_text, qr_size)])
-    heights.append(qr_row_h)
-
-    t = Table(rows, colWidths=col_w, rowHeights=heights)
-    t.setStyle(TableStyle([
-        ("BOX", (0, 0), (-1, -1), 1.8, BORDER),
-        ("GRID", (0, 0), (-1, -1), 1.0, BORDER),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("ALIGN", (1, -1), (1, -1), "CENTER"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 4),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-        ("TOPPADDING", (0, 0), (-1, -1), 1),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
-    ]))
-    return t
-
-
-def generate_labels(df, label_type, colmap, width_cm, height_cm, out_path, progress=None):
-    width, height = width_cm * cm, height_cm * cm
-    doc = SimpleDocTemplate(out_path, pagesize=(width, height),
-                            leftMargin=0.1 * cm, rightMargin=0.1 * cm,
-                            topMargin=0.1 * cm, bottomMargin=0.1 * cm)
-    fields = LABEL_TYPES[label_type]["fields"]
-    elements = []
-    total = len(df)
-    for i, (_, row) in enumerate(df.iterrows()):
-        values = {f: clean(row[colmap[f]]) for f in fields}
-        if label_type == "Secondary Storage":
-            values["_qr"] = values["Store Location"]
-        else:
-            values["_qr"] = "\n".join(f"{f}: {values[f]}" for f in fields)
-        elements.append(build_label_table(label_type, values, width, height))
-        if i < total - 1:
-            elements.append(PageBreak())
-        if progress:
-            progress((i + 1) / total)
-    doc.build(elements)
-    return out_path
-
-
-def read_table(path, name):
-    if name.lower().endswith(".csv"):
+def read_table(file):
+    """Read everything as text so leading zeros are kept."""
+    if file.name.lower().endswith(".csv"):
         try:
-            return pd.read_csv(path)
+            return pd.read_csv(file, dtype=str)
         except UnicodeDecodeError:
-            return pd.read_csv(path, encoding="latin1")
-    return pd.read_excel(path)
+            file.seek(0)
+            return pd.read_csv(file, dtype=str, encoding="latin1")
+    return pd.read_excel(file, dtype=str)
 
 
 def main():
-    st.set_page_config(page_title="Label Generator", page_icon="🏷️", layout="wide")
-    st.title("🏷️ Label Generator")
+    st.set_page_config(page_title="Location Label Generator", page_icon="🏷️", layout="wide")
+    st.title("🏷️ Location Label Generator")
     st.markdown("<p style='font-size:18px; font-style:italic; margin-top:-10px;'>"
                 "Designed and Developed by Agilomatrix</p>", unsafe_allow_html=True)
 
-    # ---- Sidebar: label type + size ----
     st.sidebar.header("Configuration")
-    label_type = st.sidebar.selectbox("Label type", list(LABEL_TYPES.keys()))
-    dw, dh = LABEL_TYPES[label_type]["default_size"]
-    width_cm = st.sidebar.number_input("Label width (cm)", 2.0, 30.0, dw, 0.1, key=f"w_{label_type}")
-    height_cm = st.sidebar.number_input("Label height (cm)", 2.0, 30.0, dh, 0.1, key=f"h_{label_type}")
-    fields = LABEL_TYPES[label_type]["fields"]
-    st.sidebar.caption("Label contains: " + ", ".join(fields) + ", QR Code")
+    arrow = st.sidebar.selectbox("Arrow on sticker", ARROWS, index=0)
+    st.sidebar.caption("Sticker size: 150 mm x 50 mm. The selected arrow applies to every "
+                       "sticker in the PDF.")
 
-    st.header("📁 File Upload")
-    up = st.file_uploader("Choose an Excel or CSV file", type=["xlsx", "xls", "csv"])
-    if up is None:
-        st.info("👆 Upload a file, then choose the label type in the sidebar.")
-        st.subheader("Columns needed")
-        st.markdown("- **Bin Flow Label / Mid Rise Rack:** Part No, Part Description, Family, Store Location\n"
-                    "- **Secondary Storage:** Store Location")
-        return
+    source = st.radio("Location input", ["Upload Excel / CSV", "Type manually"], horizontal=True)
+    locations, name = [], "manual"
 
-    with tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(up.name)[1]) as tmp:
-        tmp.write(up.getvalue())
-        in_path = tmp.name
-    try:
-        df = read_table(in_path, up.name)
-    except Exception as e:
-        st.error(f"Error reading file: {e}")
-        return
-    finally:
+    if source == "Type manually":
+        text = st.text_area("Store locations (one per line)", placeholder="A-01-03-02")
+        locations = [clean(line) for line in text.splitlines()]
+    else:
+        up = st.file_uploader("Choose an Excel or CSV file", type=["xlsx", "xls", "csv"])
+        if up is None:
+            st.info("👆 Upload a file with a **Store Location** column.")
+            return
         try:
-            os.unlink(in_path)
-        except OSError:
-            pass
-
-    st.success(f"✅ {up.name}: {len(df)} rows")
-    st.dataframe(df.head(5), use_container_width=True)
-
-    # ---- Column mapping (auto-detected, can be changed) ----
-    st.subheader("🔧 Column Mapping")
-    options = list(df.columns)
-    colmap, cols_ui = {}, st.columns(len(fields))
-    for ui, f in zip(cols_ui, fields):
-        guess = detect_column(options, f)
-        idx = options.index(guess) if guess is not None else 0
-        colmap[f] = ui.selectbox(f, options, index=idx, key=f"map_{label_type}_{f}")
-    if any(detect_column(options, f) is None for f in fields):
-        st.warning("Some columns were not auto-detected – please check the mapping above.")
-
-    # ---- Generate ----
-    st.subheader("🚀 Generate")
-    if st.button(f"🏷️ Generate {label_type} PDF", type="primary"):
-        bar = st.progress(0.0)
-        out_path = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf").name
-        try:
-            generate_labels(df, label_type, colmap, width_cm, height_cm, out_path, bar.progress)
-            with open(out_path, "rb") as fh:
-                pdf = fh.read()
-            st.success(f"✅ {len(df)} labels generated")
-            st.download_button("📥 Download PDF", pdf,
-                               file_name=f"{label_type.replace(' ', '_')}_{os.path.splitext(up.name)[0]}.pdf",
-                               mime="application/pdf")
+            df = read_table(up)
         except Exception as e:
-            st.error(f"❌ Error: {e}")
-            st.exception(e)
-        finally:
-            try:
-                os.unlink(out_path)
-            except OSError:
-                pass
+            st.error(f"Error reading file: {e}")
+            return
+        if df.empty:
+            st.warning("The file has no data rows.")
+            return
+        st.dataframe(df.head(5))
+        options = list(df.columns)
+        guess = detect_column(options)
+        column = st.selectbox("Store Location column", options,
+                              index=options.index(guess) if guess is not None else 0)
+        if guess is None:
+            st.warning("Store Location column was not auto-detected - please check the selection.")
+        locations = [clean(v) for v in df[column]]
+        name = os.path.splitext(up.name)[0]
+
+    total = len(locations)
+    locations = [v for v in locations if v]
+    if not locations:
+        if total:
+            st.warning("No location values found.")
+        return
+    if source != "Type manually" and total > len(locations):
+        st.warning(f"{total - len(locations)} blank row(s) skipped.")
+
+    try:
+        st.subheader("👁️ Preview (first sticker)")
+        with st.container(border=True):
+            st.image(preview_image(generate_pdf(locations[:1], arrow)), width=750)
+        pdf = generate_pdf(locations, arrow)
+    except Exception as e:
+        st.error(f"❌ Error: {e}")
+        return
+
+    st.success(f"✅ {len(locations)} sticker(s) ready")
+    st.download_button("📥 Download PDF", pdf, file_name=f"Location_Labels_{name}.pdf",
+                       mime="application/pdf", type="primary")
 
 
 if __name__ == "__main__":
