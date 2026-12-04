@@ -19,12 +19,12 @@ from reportlab.pdfgen import canvas
 LABEL_W, LABEL_H = 150 * mm, 50 * mm
 MARGIN = 4 * mm                 # white space at the left and right edges
 QR_SIZE = 42 * mm               # QR code width and height
-GAP = 5 * mm                    # space between QR code and text
-ARROW_H = 17 * mm               # height of the arrow (placed above the text)
-ARROW_L = 38 * mm               # length of the Left / Right arrow
-ARROW_GAP = 3 * mm              # space between arrow and text
+GAP = 4 * mm                    # space between QR code and text
+ARROW_H = 12 * mm               # height of the arrow (placed above the text)
+ARROW_L = 28 * mm               # length of the Left / Right arrow
+ARROW_GAP = 3.5 * mm              # space between arrow and text
 MAX_CAP_HEIGHT = 28 * mm        # tallest the letters may be
-MAX_STRETCH = 1.6               # how much letters may be made taller than normal
+MAX_STRETCH = 2.0               # how much letters may be made taller than normal
 
 ARROWS = ["No arrow", "Left", "Right", "Up", "Down"]
 
@@ -104,7 +104,7 @@ def draw_arrow(c, direction, cx, cy):
     """Draw a solid block arrow centred on (cx, cy), ARROW_H tall."""
     horizontal = direction in ("Left", "Right")
     length = ARROW_L if horizontal else ARROW_H
-    head_w = ARROW_H if horizontal else 26 * mm
+    head_w = ARROW_H if horizontal else 19 * mm
     head_l = length * (0.45 if horizontal else 0.52)
     shaft = head_w * 0.46
     tip, base, tail = length / 2, length / 2 - head_l, -length / 2
@@ -128,7 +128,7 @@ def draw_label(c, location, arrow):
     bottom = (LABEL_H - QR_SIZE) / 2
     draw_qr(c, location, MARGIN, bottom, QR_SIZE)
     x = MARGIN + QR_SIZE + GAP
-    width = LABEL_W - MARGIN - x
+    width = LABEL_W - 3 * mm - x
     if arrow == "No arrow":
         draw_text(c, location, x, width, (LABEL_H - MAX_CAP_HEIGHT) / 2, MAX_CAP_HEIGHT)
     else:
