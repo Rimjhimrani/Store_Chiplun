@@ -20,11 +20,12 @@ LABEL_W, LABEL_H = 150 * mm, 50 * mm
 MARGIN = 4 * mm                 # white space at the left and right edges
 QR_SIZE = 42 * mm               # QR code width and height
 GAP = 4 * mm                    # space between QR code and text
-ARROW_H = 12 * mm               # height of the arrow (placed above the text)
-ARROW_L = 28 * mm               # length of the Left / Right arrow
-ARROW_GAP = 3.5 * mm              # space between arrow and text
+ARROW_H = 10 * mm               # height of the strip above the text that holds the arrow
+ARROW_L = 30 * mm               # length of the Left / Right arrow
+ARROW_HEAD = 8 * mm             # width of the arrow head (thickness of the arrow)
+ARROW_GAP = 3 * mm              # space between arrow and text
 MAX_CAP_HEIGHT = 28 * mm        # tallest the letters may be
-MAX_STRETCH = 2.0               # how much letters may be made taller than normal
+MAX_STRETCH = 1.5               # how much letters may be made taller than normal
 
 ARROWS = ["No arrow", "Left", "Right", "Up", "Down"]
 
@@ -101,12 +102,12 @@ def draw_text(c, text, x, width, y, height):
 
 
 def draw_arrow(c, direction, cx, cy):
-    """Draw a solid block arrow centred on (cx, cy), ARROW_H tall."""
+    """Draw a thin solid arrow centred on (cx, cy)."""
     horizontal = direction in ("Left", "Right")
     length = ARROW_L if horizontal else ARROW_H
-    head_w = ARROW_H if horizontal else 19 * mm
-    head_l = length * (0.45 if horizontal else 0.52)
-    shaft = head_w * 0.46
+    head_w = ARROW_HEAD if horizontal else ARROW_HEAD + 2 * mm
+    head_l = length * (0.30 if horizontal else 0.50)
+    shaft = head_w * 0.40
     tip, base, tail = length / 2, length / 2 - head_l, -length / 2
     # Shape pointing right, then rotated to the chosen direction
     points = [(tip, 0), (base, head_w / 2), (base, shaft / 2), (tail, shaft / 2),
@@ -132,8 +133,9 @@ def draw_label(c, location, arrow):
     if arrow == "No arrow":
         draw_text(c, location, x, width, (LABEL_H - MAX_CAP_HEIGHT) / 2, MAX_CAP_HEIGHT)
     else:
-        # Arrow on top, text below; both line up with the QR code edges
-        draw_arrow(c, arrow, x + width / 2, bottom + QR_SIZE - ARROW_H / 2)
+        # Arrow on top right, text below; both line up with the QR code edges
+        length = ARROW_L if arrow in ("Left", "Right") else ARROW_H
+        draw_arrow(c, arrow, x + width - length / 2, bottom + QR_SIZE - ARROW_H / 2)
         draw_text(c, location, x, width, bottom, QR_SIZE - ARROW_H - ARROW_GAP)
 
 
